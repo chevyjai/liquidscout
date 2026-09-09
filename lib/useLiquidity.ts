@@ -36,6 +36,12 @@ import { fetchTokenMeta, type TokenMeta } from './erc20';
 
 export interface UseLiquidityArgs {
   poolAddress: Address;
+  /**
+   * Chain id the pool lives on. Passed to `usePublicClient` and every
+   * `useWatchContractEvent` so multi-chain switches use the right transport.
+   * Defaults to whatever the connected wagmi config exposes first (Base).
+   */
+  chainId?: number;
   wordRadius?: number;
   /** Override decimals (otherwise fetched from chain on first load). */
   token0Decimals?: number;
@@ -67,6 +73,7 @@ export interface UseLiquidityResult {
 export function useLiquidity(args: UseLiquidityArgs): UseLiquidityResult {
   const {
     poolAddress,
+    chainId,
     wordRadius = 5,
     token0Decimals,
     token1Decimals,
@@ -74,7 +81,10 @@ export function useLiquidity(args: UseLiquidityArgs): UseLiquidityResult {
     debounceMs = 400,
   } = args;
 
-  const client = usePublicClient();
+  // Pin the public client (and every event subscription below) to the
+  // caller's chainId. Without this, wagmi hands back whichever transport
+  // is first in the config and multi-chain pools silently talk to Base.
+  const client = usePublicClient({ chainId });
   const [data, setData] = useState<LiquiditySnapshot | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -169,18 +179,21 @@ export function useLiquidity(args: UseLiquidityArgs): UseLiquidityResult {
     address: poolAddress,
     abi: uniswapV3PoolAbi,
     eventName: 'Swap',
+    chainId,
     onLogs: scheduleRefetch,
   });
   useWatchContractEvent({
     address: poolAddress,
     abi: uniswapV3PoolAbi,
     eventName: 'Mint',
+    chainId,
     onLogs: scheduleRefetch,
   });
   useWatchContractEvent({
     address: poolAddress,
     abi: uniswapV3PoolAbi,
     eventName: 'Burn',
+    chainId,
     onLogs: scheduleRefetch,
   });
 

@@ -17,34 +17,46 @@
 import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { isValidAddress } from '../lib/poolStore';
+import { CHAINS, DEFAULT_CHAIN_ID, getChain } from '../lib/chains';
+import { base } from 'viem/chains';
+import { robinhoodChain } from '../lib/chains';
 
 interface QuickPick {
   label: string;
   address: string;
+  chainId: number;
 }
 
 const QUICK_PICKS: QuickPick[] = [
   // Aerodrome Slipstream USDC/CHECK — the default demo pool (known-working).
-  { label: 'USDC / CHECK', address: '0x3c4384f3664b37a3cb5a5cb3452b4b4a3aa1256f' },
+  { label: 'USDC / CHECK', address: '0x3c4384f3664b37a3cb5a5cb3452b4b4a3aa1256f', chainId: base.id },
   // Uniswap V3 WETH/USDC on Base — the canonical Base high-volume pool.
-  { label: 'WETH / USDC', address: '0xd0b53D9277642d899DF5C87A3966A349A798F224' },
+  { label: 'WETH / USDC', address: '0xd0b53D9277642d899DF5C87A3966A349A798F224', chainId: base.id },
   // Aerodrome Slipstream cbBTC/USDC.
-  { label: 'cbBTC / USDC', address: '0x4e962BB3889Bf030368F56810A9c96B83CB3E778' },
+  { label: 'cbBTC / USDC', address: '0x4e962BB3889Bf030368F56810A9c96B83CB3E778', chainId: base.id },
+  // DELTA / WETH on Robinhood Chain (Uniswap V3 fork, 1% fee tier).
+  { label: 'DELTA / WETH', address: '0xd64fbda67e1015df43fa5e49f02ca844729e5f94', chainId: robinhoodChain.id },
 ];
 
 export default function Landing() {
   const router = useRouter();
   const [value, setValue] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [chainId, setChainId] = useState<number>(DEFAULT_CHAIN_ID);
+
+  const goToPool = (addr: string, cid: number) => {
+    const slug = getChain(cid).slug;
+    router.push(`/pool/${addr.toLowerCase()}?chain=${slug}`);
+  };
 
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
     const trimmed = value.trim();
     if (!isValidAddress(trimmed)) {
-      setError('Not a valid Base address');
+      setError('Not a valid 0x address');
       return;
     }
-    router.push(`/pool/${trimmed.toLowerCase()}`);
+    goToPool(trimmed, chainId);
   };
 
   return (
@@ -55,8 +67,16 @@ export default function Landing() {
       <Nav />
 
       <main style={mainStyle}>
-        <Hero value={value} setValue={setValue} error={error} setError={setError} submit={submit} />
-        <QuickPicks onPick={(addr) => router.push(`/pool/${addr.toLowerCase()}`)} />
+        <Hero
+          value={value}
+          setValue={setValue}
+          error={error}
+          setError={setError}
+          submit={submit}
+          chainId={chainId}
+          setChainId={setChainId}
+        />
+        <QuickPicks onPick={goToPool} />
         <StatStrip />
         <PreviewStrip />
       </main>
@@ -107,36 +127,102 @@ function Hero({
   error,
   setError,
   submit,
+  chainId,
+  setChainId,
 }: {
   value: string;
   setValue: (v: string) => void;
   error: string | null;
   setError: (e: string | null) => void;
   submit: (e?: FormEvent) => void;
+  chainId: number;
+  setChainId: (id: number) => void;
 }) {
+  const chainLabels = CHAINS.map((c) => c.label.toUpperCase()).join(' + ');
   return (
     <section style={heroStyle}>
       <div style={eyebrowStyle}>
-        PER-TICK LIQUIDITY · BASE · UNISWAP V3 + AERODROME SLIPSTREAM
+        PER-TICK LIQUIDITY · {chainLabels} · UNISWAP V3 + AERODROME SLIPSTREAM
       </div>
       <h1 style={h1Style}>Read any CL pool down to the tick.</h1>
       <p style={subStyle}>
         Live bid/ask depth, cumulative curves, and tick-by-tick inventory for
-        concentrated-liquidity pools on Base.
+        concentrated-liquidity pools on Base and Robinhood Chain.
       </p>
 
       <form onSubmit={submit} style={searchFormStyle}>
-        <SearchBar
-          value={value}
-          onChange={(v) => {
-            setValue(v);
-            if (error) setError(null);
-          }}
-          onSubmit={submit}
-        />
+        <div style={searchRowStyle}>
+          <ChainSelect chainId={chainId} onChange={setChainId} />
+          <SearchBar
+            value={value}
+            onChange={(v) => {
+              setValue(v);
+              if (error) setError(null);
+            }}
+            onSubmit={submit}
+          />
+        </div>
         {error && <div style={errorStyle}>{error}</div>}
       </form>
     </section>
+  );
+}
+
+function ChainSelect({
+  chainId,
+  onChange,
+}: {
+  chainId: number;
+  onChange: (id: number) => void;
+}) {
+  const active = getChain(chainId);
+  return (
+    <label
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 8,
+        height: 64,
+        padding: '0 14px',
+        background: '#0b1220',
+        border: `1px solid ${active.accent}`,
+        borderRadius: 8,
+        cursor: 'pointer',
+      }}
+      title="Chain"
+    >
+      <span
+        aria-hidden
+        style={{
+          width: 8,
+          height: 8,
+          borderRadius: '50%',
+          background: active.accent,
+          boxShadow: `0 0 6px ${active.accent}`,
+        }}
+      />
+      <select
+        value={chainId}
+        onChange={(e) => onChange(Number(e.target.value))}
+        style={{
+          background: 'transparent',
+          color: '#e5e7eb',
+          border: 'none',
+          outline: 'none',
+          fontFamily: 'var(--font-mono), ui-monospace, monospace',
+          fontSize: 13,
+          letterSpacing: '0.04em',
+          cursor: 'pointer',
+        }}
+        aria-label="Chain"
+      >
+        {CHAINS.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.label.toUpperCase()}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 
@@ -200,26 +286,48 @@ function SearchIcon() {
   );
 }
 
-function QuickPicks({ onPick }: { onPick: (address: string) => void }) {
+function QuickPicks({
+  onPick,
+}: {
+  onPick: (address: string, chainId: number) => void;
+}) {
   return (
     <div style={quickPicksStyle}>
-      {QUICK_PICKS.map((p) => (
-        <button
-          key={p.address}
-          onClick={() => onPick(p.address)}
-          style={chipStyle}
-          onMouseEnter={(e) => {
-            e.currentTarget.style.borderColor = '#22d3ee';
-            e.currentTarget.style.color = '#e5e7eb';
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.borderColor = '#1f2937';
-            e.currentTarget.style.color = '#94a3b8';
-          }}
-        >
-          {p.label}
-        </button>
-      ))}
+      {QUICK_PICKS.map((p) => {
+        const c = getChain(p.chainId);
+        return (
+          <button
+            key={`${p.chainId}-${p.address}`}
+            onClick={() => onPick(p.address, p.chainId)}
+            style={chipStyle}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.borderColor = c.accent;
+              e.currentTarget.style.color = '#e5e7eb';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.borderColor = '#1f2937';
+              e.currentTarget.style.color = '#94a3b8';
+            }}
+          >
+            <span
+              aria-hidden
+              style={{
+                display: 'inline-block',
+                width: 6,
+                height: 6,
+                borderRadius: '50%',
+                background: c.accent,
+                marginRight: 8,
+                verticalAlign: 'middle',
+              }}
+            />
+            {p.label}
+            <span style={{ color: '#64748b', marginLeft: 8, fontSize: 10 }}>
+              {c.label.toUpperCase()}
+            </span>
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -229,7 +337,7 @@ function StatStrip() {
   // that's actually true about the app and won't silently rot.
   const stats = [
     { label: 'PROTOCOLS', value: '2' },
-    { label: 'CHAIN', value: 'BASE' },
+    { label: 'CHAINS', value: String(CHAINS.length) },
     { label: 'TICK RESOLUTION', value: '1' },
     { label: 'REFRESH', value: 'LIVE' },
   ];
@@ -343,7 +451,7 @@ function PreviewStrip() {
 function Footer() {
   return (
     <footer style={footerStyle}>
-      <span>LIQUIDSCOUT · BUILT ON BASE · NOT FINANCIAL ADVICE</span>
+      <span>LIQUIDSCOUT · BASE + ROBINHOOD CHAIN · NOT FINANCIAL ADVICE</span>
       <span style={{ color: '#64748b' }}>chevyjai/liquidscout</span>
     </footer>
   );
@@ -461,6 +569,16 @@ const searchFormStyle: React.CSSProperties = {
   flexDirection: 'column',
   alignItems: 'center',
   marginTop: 40,
+};
+
+const searchRowStyle: React.CSSProperties = {
+  width: '100%',
+  maxWidth: 860,
+  display: 'flex',
+  gap: 12,
+  alignItems: 'stretch',
+  flexWrap: 'wrap',
+  justifyContent: 'center',
 };
 
 const searchBarStyle: React.CSSProperties = {

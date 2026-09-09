@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { notFound, useParams, useRouter } from 'next/navigation';
+import { notFound, useParams, useRouter, useSearchParams } from 'next/navigation';
 import { DepthChart } from '../../../components/DepthChart';
 import { CumulativeChart } from '../../../components/CumulativeChart';
 import { Multicall3Loader } from '../../../components/Multicall3Loader';
@@ -11,6 +11,7 @@ import { CopyButton } from '../../../components/CopyButton';
 import { useLiquidity } from '../../../lib/useLiquidity';
 import { DEFAULT_POOL, POOLS } from '../../../lib/pools';
 import { tickToPrice } from '../../../lib/liquidity';
+import { CHAINS, DEFAULT_CHAIN_ID, getChain } from '../../../lib/chains';
 import {
   MAX_POOLS,
   isValidAddress,
@@ -24,6 +25,7 @@ import {
 export default function Page() {
   const params = useParams<{ address: string }>();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const routeAddress = (params?.address ?? '').toLowerCase();
 
   // Bad URL → 404 instead of hitting the RPC with junk.
@@ -31,12 +33,19 @@ export default function Page() {
     notFound();
   }
 
-  // Map the URL address onto a pool id — reuse the known-pool id if the
-  // address matches, otherwise synthesize a custom id so the selector
-  // picks it up.
+  // Chain comes from ?chain=<id|slug>. Unknown values fall back to Base so
+  // a mistyped URL still renders something reasonable.
+  const chainParam = searchParams?.get('chain');
+  const chain = useMemo(() => getChain(chainParam ?? DEFAULT_CHAIN_ID), [chainParam]);
+
+  // Map the URL address (+chain) onto a pool id — reuse the known-pool id if
+  // it matches, otherwise synthesize a custom id so the selector picks it up.
   const initialId =
-    POOLS.find((p) => p.address.toLowerCase() === routeAddress)?.id ??
-    (routeAddress ? `custom-${routeAddress.slice(2, 10)}` : DEFAULT_POOL.id);
+    POOLS.find(
+      (p) =>
+        p.address.toLowerCase() === routeAddress && p.chainId === chain.id,
+    )?.id ??
+    (routeAddress ? `custom-${chain.slug}-${routeAddress.slice(2, 10)}` : DEFAULT_POOL.id);
 
   const [poolId, setPoolId] = useState(initialId);
   const [invertPrice, setInvertPrice] = useState(false);
@@ -49,8 +58,6 @@ export default function Page() {
     setStored(loadStoredPools());
   }, []);
 
-  // Keep the dropdown selection in sync with the URL when the user
-  // navigates (e.g. browser back, or pushing to a different pool).
   useEffect(() => {
     setPoolId(initialId);
   }, [initialId]);
@@ -58,8 +65,7 @@ export default function Page() {
   const allPools = useMemo(() => resolvePoolList(stored), [stored]);
 
   // If the URL points at an address not in POOLS or the user's stored list,
-  // synthesize a transient pool entry so the hook still has a target. We
-  // don't persist it to localStorage unless the user explicitly adds it.
+  // synthesize a transient pool entry so the hook still has a target.
   const pool = useMemo(() => {
     const match = allPools.find((p) => p.id === poolId);
     if (match) return match;
@@ -68,16 +74,27 @@ export default function Page() {
         id: poolId,
         label: shortAddress(routeAddress),
         address: routeAddress as `0x${string}`,
+        chainId: chain.id,
       };
     }
     return DEFAULT_POOL;
-  }, [poolId, allPools, routeAddress]);
+  }, [poolId, allPools, routeAddress, chain.id]);
 
-  // Navigate to /pool/[address] when the dropdown changes. Keeps URL and
-  // state in sync — no router/state fights.
+  const poolUrl = (addr: string, chainId: number) =>
+    `/pool/${addr.toLowerCase()}?chain=${getChain(chainId).slug}`;
+
   const switchPool = (nextId: string) => {
     const next = allPools.find((p) => p.id === nextId);
-    if (next) router.push(`/pool/${next.address.toLowerCase()}`);
+    if (next) router.push(poolUrl(next.address, next.chainId));
+  };
+
+  const switchChain = (nextChainId: number) => {
+    // Chain switch on a custom address is ambiguous (the same address rarely
+    // means the same pool on another chain), so jump to that chain's default
+    // pool rather than reusing the current address.
+    const defaultForChain =
+      POOLS.find((p) => p.chainId === nextChainId) ?? DEFAULT_POOL;
+    router.push(poolUrl(defaultForChain.address, defaultForChain.chainId));
   };
 
   const handleAddPool = () => {
@@ -88,7 +105,11 @@ export default function Page() {
       return;
     }
     const normalized = addr.toLowerCase();
-    if (allPools.some((p) => p.address.toLowerCase() === normalized)) {
+    if (
+      allPools.some(
+        (p) => p.address.toLowerCase() === normalized && p.chainId === chain.id,
+      )
+    ) {
       setAddError('Already tracked');
       return;
     }
@@ -96,33 +117,35 @@ export default function Page() {
       setAddError(`Max ${MAX_POOLS} custom pools`);
       return;
     }
-    const id = `custom-${normalized.slice(2, 10)}`;
+    const id = `custom-${chain.slug}-${normalized.slice(2, 10)}`;
     const next: StoredPool[] = [
       ...stored,
       {
         id,
-        label: shortAddress(addr),
+        label: `${shortAddress(addr)} · ${chain.label}`,
         address: addr as `0x${string}`,
+        chainId: chain.id,
         userAdded: true,
       },
     ];
     setStored(next);
     saveStoredPools(next);
     setAddInput('');
-    router.push(`/pool/${normalized}`);
+    router.push(poolUrl(normalized, chain.id));
   };
 
   const handleRemovePool = (id: string) => {
     const next = stored.filter((s) => s.id !== id);
     setStored(next);
     saveStoredPools(next);
-    if (poolId === id) router.push(`/pool/${DEFAULT_POOL.address.toLowerCase()}`);
+    if (poolId === id) router.push(poolUrl(DEFAULT_POOL.address, DEFAULT_POOL.chainId));
   };
 
   const isCustomPool = stored.some((s) => s.id === poolId);
 
   const { data, error, isLoading, isRefreshing, refetch, pendingEvents } = useLiquidity({
     poolAddress: pool.address,
+    chainId: pool.chainId,
     // Public RPCs are stingy; ±2 words is a good MVP default. Bump to 5+
     // after you set NEXT_PUBLIC_BASE_RPC_URL to an Alchemy/QuickNode endpoint.
     wordRadius: 2,
@@ -146,6 +169,8 @@ export default function Page() {
           alignItems: 'center',
           justifyContent: 'space-between',
           marginBottom: 24,
+          flexWrap: 'wrap',
+          gap: 16,
         }}
       >
         <div>
@@ -156,8 +181,8 @@ export default function Page() {
             >
               LiquidScout
             </Link>{' '}
-            <span style={{ color: '#22d3ee', fontWeight: 400, fontSize: 16 }}>
-              · Base
+            <span style={{ color: chain.accent, fontWeight: 400, fontSize: 16 }}>
+              · {chain.label}
             </span>
           </h1>
           <p style={{ margin: '6px 0 0', color: '#9ca3af' }}>
@@ -165,7 +190,11 @@ export default function Page() {
           </p>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-end' }}>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <ChainPill
+              chainId={chain.id}
+              onChange={switchChain}
+            />
             <select
               value={poolId}
               onChange={(e) => switchPool(e.target.value)}
@@ -176,14 +205,17 @@ export default function Page() {
                 padding: '0 12px',
                 height: 36,
                 borderRadius: 8,
-                minWidth: 180,
+                minWidth: 200,
               }}
             >
-              {allPools.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                </option>
-              ))}
+              {allPools.map((p) => {
+                const c = getChain(p.chainId);
+                return (
+                  <option key={p.id} value={p.id}>
+                    {p.label} · {c.label}
+                  </option>
+                );
+              })}
             </select>
             {isCustomPool && (
               <button
@@ -246,7 +278,7 @@ export default function Page() {
                 setAddError(null);
               }}
               onKeyDown={(e) => e.key === 'Enter' && handleAddPool()}
-              placeholder="Add pool address (0x...)"
+              placeholder={`Add pool on ${chain.label} (0x…)`}
               style={{
                 background: '#0b1220',
                 color: '#e5e7eb',
@@ -288,7 +320,7 @@ export default function Page() {
           marginBottom: 24,
         }}
       >
-        <PoolIdentityCard pool={pool} data={data} />
+        <PoolIdentityCard pool={pool} data={data} chainId={chain.id} />
         <VenueCard variant={data?.pool.variant} />
         <PoolTypeCard
           tickSpacing={data?.pool.tickSpacing}
@@ -361,9 +393,11 @@ export default function Page() {
       </section>
 
       <footer style={{ marginTop: 24, color: '#94a3b8', fontSize: 12 }}>
-        RPC:{' '}
+        Chain: <span className="mono">{chain.label}</span> · RPC:{' '}
         <span className="mono">
-          {process.env.NEXT_PUBLIC_BASE_RPC_URL ?? 'https://base-rpc.publicnode.com'}
+          {(chain.id === DEFAULT_CHAIN_ID
+            ? process.env.NEXT_PUBLIC_BASE_RPC_URL
+            : process.env.NEXT_PUBLIC_ROBINHOOD_RPC_URL) ?? chain.defaultRpc}
         </span>{' '}
         · Events from Swap/Mint/Burn trigger auto-refresh.
       </footer>
@@ -371,13 +405,75 @@ export default function Page() {
   );
 }
 
+function ChainPill({
+  chainId,
+  onChange,
+}: {
+  chainId: number;
+  onChange: (nextId: number) => void;
+}) {
+  const active = getChain(chainId);
+  return (
+    <div
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 6,
+        height: 36,
+        padding: '0 4px 0 10px',
+        border: `1px solid ${active.accent}`,
+        borderRadius: 8,
+        background: '#0b1220',
+      }}
+    >
+      <span
+        aria-hidden
+        style={{
+          width: 8,
+          height: 8,
+          borderRadius: '50%',
+          background: active.accent,
+          boxShadow: `0 0 6px ${active.accent}`,
+        }}
+      />
+      <select
+        value={chainId}
+        onChange={(e) => onChange(Number(e.target.value))}
+        style={{
+          background: 'transparent',
+          color: '#e5e7eb',
+          border: 'none',
+          outline: 'none',
+          height: '100%',
+          fontFamily: 'ui-monospace, monospace',
+          fontSize: 12,
+          letterSpacing: '0.04em',
+          cursor: 'pointer',
+          paddingRight: 6,
+        }}
+        title="Switch chain"
+        aria-label="Switch chain"
+      >
+        {CHAINS.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
 function PoolIdentityCard({
   pool,
   data,
+  chainId,
 }: {
   pool: { address: string; label: string };
   data: ReturnType<typeof useLiquidity>['data'];
+  chainId: number;
 }) {
+  const chain = getChain(chainId);
   return (
     <div
       style={card({
@@ -402,20 +498,20 @@ function PoolIdentityCard({
       <AddressRow
         label="Pool"
         address={pool.address}
-        explorer={`https://basescan.org/address/${pool.address}`}
+        explorer={chain.addressUrl(pool.address)}
       />
       {data?.tokens?.[0] && (
         <AddressRow
           label={data.tokens[0].symbol}
           address={data.tokens[0].address}
-          explorer={`https://basescan.org/token/${data.tokens[0].address}`}
+          explorer={chain.tokenUrl(data.tokens[0].address)}
         />
       )}
       {data?.tokens?.[1] && (
         <AddressRow
           label={data.tokens[1].symbol}
           address={data.tokens[1].address}
-          explorer={`https://basescan.org/token/${data.tokens[1].address}`}
+          explorer={chain.tokenUrl(data.tokens[1].address)}
         />
       )}
     </div>
@@ -466,7 +562,7 @@ function VenueCard({
     variant === 'aerodrome-cl'
       ? { name: 'Aerodrome', sub: 'Slipstream CL', Logo: AerodromeLogo }
       : variant === 'uniswap-v3'
-      ? { name: 'Uniswap', sub: 'V3', Logo: UniswapLogo }
+      ? { name: 'Uniswap V3', sub: 'or fork', Logo: UniswapLogo }
       : null;
 
   return (
@@ -588,24 +684,6 @@ function Stat({
   );
 }
 
-function Skeleton({ height, label }: { height: number; label: string }) {
-  return (
-    <div
-      style={{
-        height,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        color: '#94a3b8',
-        background: 'rgba(31, 41, 55, 0.25)',
-        borderRadius: 8,
-      }}
-    >
-      {label}
-    </div>
-  );
-}
-
 function ErrorPanel({ error, onRetry }: { error: Error; onRetry: () => void }) {
   return (
     <div
@@ -646,14 +724,6 @@ function card(overrides: Record<string, string | number> = {}) {
     padding: 20,
     ...overrides,
   } as React.CSSProperties;
-}
-
-function trimBigInt(v: bigint): string {
-  const s = v.toString();
-  if (s.length <= 10) return s;
-  // 1.23e15-style for readability
-  const head = s.slice(0, 3);
-  return `${head[0]}.${head.slice(1)}e${s.length - 1}`;
 }
 
 function formatPrice(p: number): string {

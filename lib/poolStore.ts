@@ -11,15 +11,22 @@
  *  - Pool variant detection happens lazily on first fetch, so adding an
  *    invalid address costs ~1 RPC call and surfaces an error inline —
  *    it does not poison the list.
+ *
+ * Multi-chain notes (2026-09-09):
+ *  - Every stored pool records a `chainId`. Records from the v1 (Base-only)
+ *    version of the store are migrated on load by defaulting chainId to
+ *    Base — no data loss, no user prompt.
  */
 
 import type { Address } from 'viem';
 import { POOLS as BUILT_IN_POOLS, type PoolConfig } from './pools';
+import { DEFAULT_CHAIN_ID } from './chains';
 
 export const MAX_POOLS = 10;
 const STORAGE_KEY = 'liquidscout.pools.v1';
 
-export interface StoredPool extends Pick<PoolConfig, 'id' | 'label' | 'address' | 'pairLabel'> {
+export interface StoredPool
+  extends Pick<PoolConfig, 'id' | 'label' | 'address' | 'pairLabel' | 'chainId'> {
   /** User-added pools don't know decimals up-front; let the hook resolve them. */
   token0Decimals?: number;
   token1Decimals?: number;
@@ -33,7 +40,13 @@ export function loadStoredPools(): StoredPool[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((p) => typeof p?.address === 'string');
+    return parsed
+      .filter((p) => typeof p?.address === 'string')
+      .map((p) => ({
+        ...p,
+        // v1 records had no chainId — assume Base for backward compat.
+        chainId: typeof p.chainId === 'number' ? p.chainId : DEFAULT_CHAIN_ID,
+      }));
   } catch {
     return [];
   }
@@ -60,6 +73,7 @@ export function resolvePoolList(stored: StoredPool[]): PoolConfig[] {
       id: s.id,
       label: s.label,
       address: s.address as Address,
+      chainId: s.chainId ?? DEFAULT_CHAIN_ID,
       pairLabel: s.pairLabel,
       token0Decimals: s.token0Decimals,
       token1Decimals: s.token1Decimals,

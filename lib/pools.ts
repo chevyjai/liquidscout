@@ -1,5 +1,9 @@
 /**
- * pools.ts — Registered Uniswap V3 pools that LiquidScout tracks on Base.
+ * pools.ts — Registered concentrated-liquidity pools LiquidScout tracks.
+ *
+ * Multi-chain since 2026-09-09: every PoolConfig carries a `chainId`. The
+ * default is Base (id from `viem/chains`). Robinhood Chain (id 4663) is the
+ * second live chain, added for the DELTA/WETH pool.
  *
  * Token decimals are intentionally hard-coded here rather than fetched live:
  * they never change for a deployed ERC-20, and keeping them local avoids an
@@ -7,11 +11,15 @@
  */
 
 import type { Address } from 'viem';
+import { base } from 'viem/chains';
+import { robinhoodChain } from './chains';
 
 export interface PoolConfig {
   id: string;
   label: string;
   address: Address;
+  /** EVM chain id the pool lives on. Defaults to Base if omitted. */
+  chainId: number;
   /**
    * Decimals for token0 / token1 in the order Uniswap stores them (lower
    * address = token0). If unknown at config time, the dashboard will fall
@@ -45,6 +53,10 @@ export const BASE_TOKENS = {
  * If either side of a pool is in this set, notional values are expressed
  * in that token's units — otherwise we fall back to a generic "token0
  * units" label. Keep the set lowercased for case-insensitive comparison.
+ *
+ * Note: this set is Base-specific. Pools on other chains where neither
+ * side is USD-pegged (e.g. DELTA/WETH on Robinhood Chain) will naturally
+ * fall through to the token0-units path, which is the desired behavior.
  */
 export const USD_LIKE_TOKENS: ReadonlySet<string> = new Set(
   [BASE_TOKENS.USDC, BASE_TOKENS.USDBC, BASE_TOKENS.USDT, BASE_TOKENS.DAI].map(
@@ -57,17 +69,34 @@ export function isUsdLike(address: string): boolean {
 }
 
 /**
- * USDC/CHECK on Base — primary target of LiquidScout.
+ * USDC/CHECK on Base — original LiquidScout demo pool.
  */
 export const USDC_CHECK_POOL: PoolConfig = {
   id: 'usdc-check',
   label: 'USDC / CHECK',
   address: '0x3c4384f3664b37a3cb5a5cb3452b4b4a3aa1256f',
+  chainId: base.id,
   token0Decimals: 6,   // USDC
   token1Decimals: 18,  // CHECK
   pairLabel: 'CHECK per USDC',
 };
 
-export const POOLS: PoolConfig[] = [USDC_CHECK_POOL];
+/**
+ * DELTA/WETH on Robinhood Chain — Uniswap V3 fork, 1% fee tier
+ * (fee=10000, tickSpacing=200). token0=WETH (0x0bd7…), token1=DELTA
+ * (0xe8ff…). Factory 0x1f7d7550b1b028f7571e69a784071f0205fd2efa. Both
+ * sides are 18-decimal — depth notional is denominated in WETH units.
+ */
+export const DELTA_WETH_POOL: PoolConfig = {
+  id: 'delta-weth-rhc',
+  label: 'DELTA / WETH',
+  address: '0xd64fbda67e1015df43fa5e49f02ca844729e5f94',
+  chainId: robinhoodChain.id,
+  token0Decimals: 18,  // WETH
+  token1Decimals: 18,  // DELTA
+  pairLabel: 'DELTA per WETH',
+};
+
+export const POOLS: PoolConfig[] = [USDC_CHECK_POOL, DELTA_WETH_POOL];
 
 export const DEFAULT_POOL = USDC_CHECK_POOL;
